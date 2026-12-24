@@ -55,15 +55,16 @@
 
     <div class="row" style="margin-top:10px">
       <label style="width:66px">砂轮直径</label>
-      <input type="number" id="dw" value="181" step="0.1" min="1">
+      <input type="number" id="dw" value="400" step="0.1" min="1">
     </div>
     <div class="row">
       <label style="width:66px">X 坐标</label>
       <select id="mode">
+        <option value="rad" selected>半径坐标（X = 砂轮中心半径）</option>
         <option value="dia">直径坐标（X = 工件直径 + 砂轮直径）</option>
-        <option value="rad">半径坐标（X = 砂轮中心半径）</option>
       </select>
     </div>
+    <div class="tip" style="margin-top:4px">CamGrind 生成的 NC 默认 X 为砂轮中心半径；砂轮直径要填程序里实际使用的值。</div>
     <div id="err" class="err"></div>
 
     <div class="card" id="c1" style="margin-top:12px">
@@ -186,32 +187,54 @@ function parseNC(text, opt) {
 }
 
 /* ---------- 2. 等距共切包络反解 ---------- */
+/* 切削面 = 所有砂轮圆与这条射线相交点中，最靠内的那个（即砂轮真正啃到的位置）。
+   砂轮直径(400) 远大于凸轮(≤Ø25)，接触点与砂轮中心方向最多能差 50° 以上，
+   所以必须扫全部 1440 个角度位置；且只取正根——负根说明砂轮圆根本不在这一侧，
+   不能当成“切到了”。原来只扫 ±40° 且接受负根，会在直边段凭空多出 0.7mm 材料，
+   看起来就是台阶/凹陷。 */
 function envelope(dat, opt) {
   const { bins, NB } = dat;
   const Rw = opt.dw / 2;
   const toD = opt.mode === 'dia' ? (x => x / 2) : (x => x);
   const NA = 720;                        // 输出 0.5°
   const step = NB / NA;                  // =2
-  const span = Math.round((opt.spanDeg || 40) / (360 / NB));
   const r = new Float64Array(NA);
   let rmin = Infinity, rmax = -Infinity;
 
   for (let i = 0; i < NA; i++) {
     let best = Infinity;
-    for (let k = -span; k <= span; k++) {
-      const j = ((i * step + k) % NB + NB) % NB;
+    const bi = i * step;
+    for (let j = 0; j < NB; j++) {
       if (!isFinite(bins[j])) continue;
+      let k = j - bi;                    // 与当前射线相差多少个 0.25° 分箱
+      if (k > NB / 2) k -= NB; else if (k <= -NB / 2) k += NB;
       const d = toD(bins[j]);
-      const dth = (k * 360 / NB) * Math.PI / 180;
+      const dth = k * (2 * Math.PI) / NB;
       const perp = d * Math.sin(dth);
-      if (Math.abs(perp) > Rw) continue;
+      if (Math.abs(perp) > Rw) continue;             // 砂轮圆够不到这条射线
       const inner = d * Math.cos(dth) - Math.sqrt(Rw * Rw - perp * perp);
+      if (inner <= 0) continue;                      // 交点落在反向延长线，丢弃
       if (inner < best) best = inner;
     }
     r[i] = best;
     if (isFinite(best)) { if (best < rmin) rmin = best; if (best > rmax) rmax = best; }
   }
-  return { r, rmin, rmax, Rout: toD(dat.xmaxAll) - Rw };
+  let miss = 0;
+  for (let i = 0; i < NA; i++) if (!isFinite(r[i])) miss++;
+  if (miss > 0 && miss < NA) {
+    let i0 = -1;
+    for (let i = 0; i < NA; i++) if (isFinite(r[i])) { i0 = i; break; }
+    for (let t = 0; t < NA && i0 >= 0; t++) {
+      const i = (i0 + t) % NA;
+      if (isFinite(r[i])) continue;
+      let j = 1;
+      while (!isFinite(r[(i + j) % NA])) j++;
+      const prev = r[(i - 1 + NA) % NA];
+      const next = r[(i + j) % NA];
+      r[i] = prev + (next - prev) * (1 / (j + 1));
+    }
+  }
+  return { r, rmin, rmax, Rout: toD(dat.xmaxAll) - Rw, gap: miss };
 }
 
 /* ---------- 3. 圆拟合（Kasa） ---------- */
@@ -330,6 +353,12 @@ function view(p) {
   const cp = Math.cos(V3.pitch), sp = Math.sin(V3.pitch);
   return [x1, y1 * cp - p[2] * sp, y1 * sp + p[2] * cp];
 }
+function rotv(v) {
+  const cy = Math.cos(V3.yaw), sy = Math.sin(V3.yaw);
+  const x1 = v[0] * cy - v[1] * sy, y1 = v[0] * sy + v[1] * cy;
+  const cp = Math.cos(V3.pitch), sp = Math.sin(V3.pitch);
+  return [x1, y1 * cp - v[2] * sp, y1 * sp + v[2] * cp];
+}
 function project(v, w, h) {
   const d = 980 + v[1];
   const s = (1250 * V3.zoom) / Math.max(1, d);
@@ -439,8 +468,8 @@ function draw() {
     for (let i = 0; i < NS; i++) {
       const i0 = (i * V3.STEP) % N, i1 = ((i + 1) * V3.STEP) % N;
       const pa = view(V[j][i0]), pb = view(V[j][i1]), pc = view(V[j + 1][i1]), pd = view(V[j + 1][i0]);
-      let nrm = normal(pa, pb, pc);
-      if (nrm[1] > 0) nrm = [-nrm[0], -nrm[1], -nrm[2]];
+      const am = (i0 + V3.STEP / 2) * 2 * Math.PI / N;
+      const nrm = rotv([Math.cos(am), Math.sin(am), 0]);
       faces.push({ pts: [pa, pb, pc, pd], depth: (pa[1] + pb[1] + pc[1] + pd[1]) / 4,
         col: shade(nrm, ramp((rad(i0) - V3.rmin) / Math.max(1e-6, V3.rmax - V3.rmin))) });
     }
@@ -454,19 +483,18 @@ function draw() {
         const a0 = i0 * 2 * Math.PI / N, a1 = i1 * 2 * Math.PI / N;
         const p1 = view([rad(i0) * Math.cos(a0) * V3.S3, rad(i0) * Math.sin(a0) * V3.S3, z]);
         const p2 = view([rad(i1) * Math.cos(a1) * V3.S3, rad(i1) * Math.sin(a1) * V3.S3, z]);
-        let nrm = normal(ctr, p1, p2);
-        if (nrm[1] > 0) nrm = [-nrm[0], -nrm[1], -nrm[2]];
+        const nrm = rotv([0, 0, side ? 1 : -1]);
         faces.push({ pts: [ctr, p1, p2], depth: (ctr[1] + p1[1] + p2[1]) / 3, col: shade(nrm, [148, 156, 166]) });
       }
     }
   }
-  faces.sort((a, b) => a.depth - b.depth);
+  faces.sort((a, b) => b.depth - a.depth);
   for (const f of faces) {
     const pts = f.pts.map(p => project(p, Wc, Hc));
     ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
     for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]);
     ctx.closePath(); ctx.fillStyle = f.col; ctx.fill();
-    ctx.strokeStyle = f.col; ctx.lineWidth = 0.7; ctx.stroke();
+    ctx.strokeStyle = f.col; ctx.lineWidth = 1.0; ctx.stroke();
   }
 
   // 毛坯圈
@@ -554,12 +582,28 @@ function apply(text, name) {
   lastText = text; lastName = name;
   document.getElementById('err').textContent = '';
   try {
-    const opt = { dw: parseFloat(document.getElementById('dw').value) || 181, mode: document.getElementById('mode').value };
+    let dwv = parseFloat(document.getElementById('dw').value) || 400;
+    let modev = document.getElementById('mode').value;
+    let opt = { dw: dwv, mode: modev };
     const t0 = performance.now();
-    const res = solve(text, opt);
+    let res = solve(text, opt);
+    if (!res.err) {
+      const alt = opt.mode === 'dia' ? { dw: dwv, mode: 'rad' } : { dw: dwv, mode: 'dia' };
+      const rAlt = solve(text, alt);
+      const ok = r => !r.err && r.env.rmin > 0 && r.env.rmin < 0.35 * r.dat.xminAll;
+      if (!ok(res) && ok(rAlt)) {
+        res = rAlt;
+        document.getElementById('mode').value = alt.mode;
+        document.getElementById('err').textContent = '已自动识别 X 坐标类型：' + (alt.mode === 'rad' ? '砂轮中心半径' : '砂轮中心直径') + '。';
+      }
+    }
     if (res.err) { document.getElementById('err').textContent = res.err; return; }
     RES = res;
     document.getElementById('fname').textContent = name + '　' + res.dat.lines.toLocaleString() + ' 行　解析 ' + (performance.now() - t0).toFixed(0) + ' ms';
+    if (res.env.gap > 0) {
+      const e0 = document.getElementById('err');
+      e0.textContent = (e0.textContent ? e0.textContent + ' ' : '') + '注意：有 ' + res.env.gap + ' 个角度没有 NC 数据，已按相邻点插值。';
+    }
     renderInfo(res); renderStage(res);
     document.getElementById('c2').style.display = '';
     document.getElementById('c3').style.display = '';
