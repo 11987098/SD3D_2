@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>NC 反解平台 · 磨后工件参数</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#0d1117;color:#e6edf3;font-family:"Microsoft YaHei",system-ui,sans-serif;overflow:hidden}
+  #app{display:flex;height:100vh}
+  #left{width:430px;min-width:430px;height:100%;overflow-y:auto;border-right:1px solid #21262d;padding:14px}
+  #right{flex:1;position:relative}
+  #cv{display:block;width:100%;height:100%;cursor:grab}
+  #cv.drag{cursor:grabbing}
+  h1{font-size:16px;margin:0 0 10px;font-weight:600;color:#58a6ff}
+  .row{display:flex;gap:8px;align-items:center;margin-bottom:8px;font-size:12.5px}
+  .row label{color:#8b949e;white-space:nowrap}
+  input[type=number],select{background:#161b22;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:5px 8px;font-size:12.5px;width:100%}
+  input[type=file]{display:none}
+  .btn{display:inline-block;background:#21262d;border:1px solid #30363d;color:#c9d1d9;border-radius:6px;padding:6px 12px;font-size:12.5px;cursor:pointer;user-select:none}
+  .btn:hover{background:#30363d;border-color:#58a6ff}
+  .btn.on{border-color:#58a6ff;color:#58a6ff}
+  #drop{border:1.5px dashed #30363d;border-radius:10px;padding:18px 12px;text-align:center;color:#8b949e;font-size:12.5px;margin-bottom:12px;transition:.15s;cursor:pointer}
+  #drop.hi{border-color:#58a6ff;background:rgba(88,166,255,.08);color:#58a6ff}
+  .card{background:#11161d;border:1px solid #21262d;border-radius:10px;padding:10px 12px;margin-bottom:12px}
+  .card b{color:#58a6ff;font-size:13px;display:block;margin-bottom:6px}
+  .kv{display:flex;justify-content:space-between;font-size:12.5px;line-height:1.95}
+  .kv span:first-child{color:#8b949e}
+  .kv span:last-child{font-variant-numeric:tabular-nums}
+  .hl{color:#58a6ff;font-weight:600}
+  table{width:100%;border-collapse:collapse;font-size:11.5px;margin-top:4px}
+  th,td{padding:2.5px 4px;border-bottom:1px solid #21262d;text-align:right;font-variant-numeric:tabular-nums}
+  th:first-child,td:first-child{text-align:left}
+  th{color:#8b949e;font-weight:500;border-bottom:1px solid #30363d}
+  .tip{color:#6e7681;font-size:11.5px;line-height:1.7;margin-top:4px}
+  #btns{position:absolute;right:14px;top:14px;display:flex;flex-direction:column;gap:6px}
+  #legend{position:absolute;right:14px;bottom:16px;width:190px;background:rgba(22,27,34,.86);border:1px solid #30363d;border-radius:8px;padding:8px 10px;font-size:11.5px;color:#8b949e}
+  #bar{height:10px;border-radius:3px;margin:5px 0 3px;background:linear-gradient(90deg,#2b6cb0,#63b3ed,#f6e05e,#ed8936,#c53030)}
+  #lg{display:flex;justify-content:space-between;font-variant-numeric:tabular-nums}
+  #ttl{position:absolute;left:50%;top:14px;transform:translateX(-50%);font-size:13px;color:#8b949e;letter-spacing:.3px;white-space:nowrap}
+  #hint{position:absolute;left:14px;bottom:14px;color:#6e7681;font-size:12px}
+  .err{color:#f85149;font-size:12.5px;margin-top:6px}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="left">
+    <h1>NC 反解平台</h1>
+
+    <div id="drop">
+      把 NC 程序拖到这里，或点击选择文件<br>
+      <span style="font-size:11.5px">支持 G01 C… X… Z… F… 格式</span>
+    </div>
+    <input type="file" id="file" accept=".nc,.txt,.tap,.gcode,.prg">
+    <div id="fname" class="tip"></div>
+
+    <div class="row" style="margin-top:10px">
+      <label style="width:66px">砂轮直径</label>
+      <input type="number" id="dw" value="181" step="0.1" min="1">
+    </div>
+    <div class="row">
+      <label style="width:66px">X 坐标</label>
+      <select id="mode">
+        <option value="dia">直径坐标（X = 工件直径 + 砂轮直径）</option>
+        <option value="rad">半径坐标（X = 砂轮中心半径）</option>
+      </select>
+    </div>
+    <div id="err" class="err"></div>
+
+    <div class="card" id="c1" style="margin-top:12px">
+      <b>最终工件参数</b>
+      <div id="info"><div class="tip">等待载入 NC 程序…</div></div>
+    </div>
+
+    <div class="card" id="c2" style="display:none">
+      <b>各阶段最大进刀量</b>
+      <div id="stage"></div>
+    </div>
+
+    <div class="card" id="c3" style="display:none">
+      <b>导出</b>
+      <div class="row" style="margin:0">
+        <span class="btn" id="bCsv">下载轮廓 CSV（0.5°）</span>
+        <span class="btn" id="bJson">下载参数 JSON</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="right">
+    <canvas id="cv"></canvas>
+    <div id="ttl">等待载入 NC 程序</div>
+    <div id="btns" style="display:none">
+      <div class="btn on" id="bSpin">自动旋转：开</div>
+      <div class="btn" id="bTop">俯视（看端面）</div>
+      <div class="btn" id="bSide">侧视（看圆周）</div>
+      <div class="btn" id="bReset">复位视角</div>
+      <div class="btn on" id="bDim">尺寸标注：开</div>
+      <div class="btn on" id="bFace">端面：开</div>
+    </div>
+    <div id="legend" style="display:none">半径色标（mm）<div id="bar"></div><div id="lg"><span id="lg0"></span><span id="lg1"></span></div></div>
+    <div id="hint">拖动旋转 · 滚轮缩放 · 双击复位</div>
+  </div>
+</div>
+
+<script>
+/* ============================================================
+   NC 反解平台（纯前端，无依赖）
+   1) 解析 NC：G01 C… X… Z… F…
+   2) 等距共切包络反解磨后轮廓
+   3) 圆拟合 / 逐圈进刀 / 阶段统计 / 三维显示
+   ============================================================ */
+
+const NUM = '-?\\d*\\.?\\d+';
+const RE_G = /^\s*G0*([0-3])\s*(.*)$/i;
+const RE_C = new RegExp('C(' + NUM + ')', 'i');
+const RE_X = new RegExp('X(' + NUM + ')', 'i');
+const RE_Z = new RegExp('Z(' + NUM + ')', 'i');
+const RE_F = new RegExp('F(' + NUM + ')', 'i');
+
+function pick(rest, re) {
+  const m = re.exec(rest);
+  return m ? parseFloat(m[1]) : null;
+}
+
+/* ---------- 1. 解析 ---------- */
+function parseNC(text, opt) {
+  const lines = text.split(/\r?\n/);
+  const NB = 1440;                       // 0.25° 分箱
+  const bins = new Float64Array(NB).fill(Infinity);
+  const revX = [];                       // 每圈：{F, xmin, xmax, map:Float32Array}
+  let cur = null;
+  let curC = null, curX = null, curZ = 0, curF = 0;
+  let prevC = null, zmin = Infinity, zmax = -Infinity;
+  let xminAll = Infinity, xmaxAll = -Infinity, nPts = 0, nMotion = 0;
+
+  const newRev = () => {
+    const m = new Float32Array(NB).fill(Infinity);
+    return { F: curF, xmin: Infinity, xmax: -Infinity, map: m };
+  };
+
+  for (let li = 0; li < lines.length; li++) {
+    const s = lines[li];
+    if (!s || s[0] === '(' || s[0] === ';') continue;
+    const g = RE_G.exec(s);
+    if (!g) continue;
+    const code = +g[1], rest = g[2] || '';
+    if (code > 1) continue;              // 只关心 G0/G1
+
+    const c = pick(rest, RE_C), x = pick(rest, RE_X), z = pick(rest, RE_Z), f = pick(rest, RE_F);
+    if (f !== null && f > 0) curF = f;
+    if (z !== null) { curZ = z; if (z < zmin) zmin = z; if (z > zmax) zmax = z; }
+    if (x === null && c === null) continue;
+    if (x !== null) curX = x;
+    nMotion++;
+
+    if (c === null) {                    // 只动 X 的进刀/退刀（含 G0 快进，不参与毛坯判定）
+      if (curC !== null && curX !== null && cur) {
+        const b = Math.round((((curC % 360) + 360) % 360) / 0.25) % NB;
+        if (curX < bins[b]) bins[b] = curX;
+        if (curX < cur.xmin) cur.xmin = curX;
+        if (curX > cur.xmax) cur.xmax = curX;
+        if (curX < cur.map[b]) cur.map[b] = curX;
+      }
+      continue;
+    }
+
+    // 有 C：判断是否新的一圈
+    if (prevC !== null && c < prevC - 1e-6) {
+      if (cur) revX.push(cur);
+      cur = newRev();
+    }
+    if (!cur) cur = newRev();
+    prevC = c; curC = c;
+    if (curX === null) continue;
+    // 毛坯/初磨直径只统计真正磨削的点（G1 带 C），G0 快进位不算
+    if (code === 1) { if (curX < xminAll) xminAll = curX; if (curX > xmaxAll) xmaxAll = curX; }
+    nPts++;
+    const b = Math.round((((c % 360) + 360) % 360) / 0.25) % NB;
+    if (curX < bins[b]) bins[b] = curX;
+    if (curX < cur.xmin) cur.xmin = curX;
+    if (curX > cur.xmax) cur.xmax = curX;
+    if (curX < cur.map[b]) cur.map[b] = curX;
+  }
+  if (cur) revX.push(cur);
+  if (!isFinite(zmin)) { zmin = 0; zmax = 0; }
+  return { bins, NB, revX, zmin, zmax, xminAll, xmaxAll, nPts, nMotion, lines: lines.length };
+}
+
+/* ---------- 2. 等距共切包络反解 ---------- */
+function envelope(dat, opt) {
+  const { bins, NB } = dat;
+  const Rw = opt.dw / 2;
+  const toD = opt.mode === 'dia' ? (x => x / 2) : (x => x);
+  const NA = 720;                        // 输出 0.5°
+  const step = NB / NA;                  // =2
+  const span = Math.round((opt.spanDeg || 40) / (360 / NB));
+  const r = new Float64Array(NA);
+  let rmin = Infinity, rmax = -Infinity;
+
+  for (let i = 0; i < NA; i++) {
+    let best = Infinity;
+    for (let k = -span; k <= span; k++) {
+      const j = ((i * step + k) % NB + NB) % NB;
+      if (!isFinite(bins[j])) continue;
+      const d = toD(bins[j]);
+      const dth = (k * 360 / NB) * Math.PI / 180;
+      const perp = d * Math.sin(dth);
+      if (Math.abs(perp) > Rw) continue;
+      const inner = d * Math.cos(dth) - Math.sqrt(Rw * Rw - perp * perp);
+      if (inner < best) best = inner;
+    }
+    r[i] = best;
+    if (isFinite(best)) { if (best < rmin) rmin = best; if (best > rmax) rmax = best; }
+  }
+  return { r, rmin, rmax, Rout: toD(dat.xmaxAll) - Rw };
+}
+
+/* ---------- 3. 圆拟合（Kasa） ---------- */
+function fitCircle(r) {
+  let Sx = 0, Sy = 0, Sxx = 0, Syy = 0, Sxy = 0, Sxz = 0, Syz = 0, Sz = 0, n = 0;
+  const N = r.length;
+  for (let i = 0; i < N; i++) {
+    if (!isFinite(r[i])) continue;
+    const a = i * 2 * Math.PI / N, x = r[i] * Math.cos(a), y = r[i] * Math.sin(a);
+    const z = x * x + y * y;
+    Sx += x; Sy += y; Sxx += x * x; Syy += y * y; Sxy += x * y; Sxz += x * z; Syz += y * z; Sz += z; n++;
+  }
+  if (!n) return null;
+  const M = [[Sxx, Sxy, Sx, Sxz], [Sxy, Syy, Sy, Syz], [Sx, Sy, n, Sz]];
+  for (let i = 0; i < 3; i++) {
+    let p = i;
+    for (let k = i + 1; k < 3; k++) if (Math.abs(M[k][i]) > Math.abs(M[p][i])) p = k;
+    const t = M[i]; M[i] = M[p]; M[p] = t;
+    const dv = M[i][i] || 1e-12;
+    for (let j = i; j < 4; j++) M[i][j] /= dv;
+    for (let k = 0; k < 3; k++) {
+      if (k === i) continue;
+      const fac = M[k][i];
+      for (let j = i; j < 4; j++) M[k][j] -= fac * M[i][j];
+    }
+  }
+  const A = M[0][3], B = M[1][3], C = M[2][3];
+  const cx = A / 2, cy = B / 2, R = Math.sqrt(Math.max(0, C + cx * cx + cy * cy));
+  let resid = 0, rat = 0;
+  for (let i = 0; i < N; i++) {
+    if (!isFinite(r[i])) continue;
+    const a = i * 2 * Math.PI / N, x = r[i] * Math.cos(a), y = r[i] * Math.sin(a);
+    const e = Math.abs(Math.hypot(x - cx, y - cy) - R);
+    if (e > resid) { resid = e; rat = i * 360 / N; }
+  }
+  return { R, cx, cy, e: Math.hypot(cx, cy), ang: Math.atan2(cy, cx) * 180 / Math.PI, resid, residAt: rat };
+}
+
+/* ---------- 4. 逐圈进刀 ---------- */
+function infeed(dat, opt) {
+  const { revX, NB } = dat;
+  const Rw = opt.dw / 2;
+  const k = opt.mode === 'dia' ? 0.5 : 1;   // X -> 半径系数
+  const out = [];
+  for (let i = 1; i < revX.length; i++) {
+    const a = revX[i - 1].map, b = revX[i].map;
+    let mx = 0, at = 0;
+    for (let j = 0; j < NB; j++) {
+      if (!isFinite(a[j]) || !isFinite(b[j])) continue;
+      const d = a[j] - b[j];
+      if (d > mx) { mx = d; at = j * 360 / NB; }
+    }
+    out.push({ i: i + 1, F: revX[i].F, inf: mx * k, at, xmin: revX[i].xmin, xmax: revX[i].xmax });
+  }
+  return out;
+}
+
+/* ---------- 5. 总体求解 ---------- */
+function solve(text, opt) {
+  const dat = parseNC(text, opt);
+  if (!dat.nPts) return { err: '没有解析到 G01 C… X… 的磨削点位' };
+  const env = envelope(dat, opt);
+  const fit = fitCircle(env.r);
+  const inf = infeed(dat, opt);
+  const width = Math.max(0, dat.zmax - dat.zmin);
+  return { dat, env, fit, inf, width, opt };
+}
+
+/* ---------- 6. 三维渲染 ---------- */
+const V3 = {
+  prof: null, rmin: 0, rmax: 1, blank: 0, width: 2, fit: null,
+  yaw: -0.65, pitch: 0.72, zoom: 1.9, spin: true, dimOn: true, showFace: true,
+  S3: 1, N: 0, RINGS: 11, V: null, STEP: 2
+};
+
+function buildGeom(res) {
+  const { env, fit, width } = res;
+  V3.prof = env.r; V3.N = env.r.length;
+  V3.rmin = env.rmin; V3.rmax = env.rmax; V3.blank = Math.max(env.Rout, env.rmax);
+  V3.width = width > 1e-6 ? width : 0.5;      // 无 Z 时给个可见厚度
+  V3.fit = fit;
+  V3.S3 = 100 / V3.rmax;
+  const V = [];
+  for (let j = 0; j < V3.RINGS; j++) {
+    const z = (-V3.width / 2 + V3.width * j / (V3.RINGS - 1)) * V3.S3;
+    const row = [];
+    for (let i = 0; i < V3.N; i++) {
+      const a = (i % V3.N) * 2 * Math.PI / V3.N, r = V3.prof[i];
+      row.push([r * Math.cos(a) * V3.S3, r * Math.sin(a) * V3.S3, z]);
+    }
+    V.push(row);
+  }
+  V3.V = V;
+}
+
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+let Wc = 0, Hc = 0;
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  Wc = cv.clientWidth || 800; Hc = cv.clientHeight || 600;
+  cv.width = Wc * dpr; cv.height = Hc * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+const RAMP = [[43,108,176],[99,179,237],[246,224,94],[237,137,54],[197,48,48]];
+function ramp(t) {
+  t = Math.max(0, Math.min(1, t)) * (RAMP.length - 1);
+  const i = Math.min(RAMP.length - 2, Math.floor(t)), f = t - i;
+  const a = RAMP[i], b = RAMP[i + 1];
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+}
+function view(p) {
+  const cy = Math.cos(V3.yaw), sy = Math.sin(V3.yaw);
+  const x1 = p[0] * cy - p[1] * sy, y1 = p[0] * sy + p[1] * cy;
+  const cp = Math.cos(V3.pitch), sp = Math.sin(V3.pitch);
+  return [x1, y1 * cp - p[2] * sp, y1 * sp + p[2] * cp];
+}
+function project(v, w, h) {
+  const d = 980 + v[1];
+  const s = (1250 * V3.zoom) / Math.max(1, d);
+  return [w / 2 + v[0] * s, h / 2 - v[2] * s, d];
+}
+const LIGHT = (() => { const l = [0.35, -0.62, 0.70], n = Math.hypot(...l); return l.map(v => v / n); })();
+function shade(nrm, base) {
+  const d = Math.max(0, nrm[0] * LIGHT[0] + nrm[1] * LIGHT[1] + nrm[2] * LIGHT[2]);
+  const k = 0.42 + 0.72 * d;
+  return `rgb(${Math.min(255, base[0] * k) | 0},${Math.min(255, base[1] * k) | 0},${Math.min(255, base[2] * k) | 0})`;
+}
+function normal(a, b, c) {
+  const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+  const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+  const m = Math.hypot(...n) || 1;
+  return [n[0] / m, n[1] / m, n[2] / m];
+}
+const scr = p => project(view(p), Wc, Hc);
+function seg(p1, p2, col, dash, w) {
+  const a = scr(p1), b = scr(p2);
+  ctx.setLineDash(dash || []); ctx.strokeStyle = col; ctx.lineWidth = w || 1.4;
+  ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); ctx.setLineDash([]);
+}
+function tri(p, q, col) {
+  const a = scr(p), b = scr(q);
+  let dx = b[0] - a[0], dy = b[1] - a[1];
+  const L = Math.hypot(dx, dy) || 1; dx /= L; dy /= L;
+  const s = 9, w = 3.4, px = -dy * w, py = dx * w;
+  ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(b[0], b[1]);
+  ctx.lineTo(b[0] - dx * s + px, b[1] - dy * s + py);
+  ctx.lineTo(b[0] - dx * s - px, b[1] - dy * s - py);
+  ctx.closePath(); ctx.fill();
+}
+function tag(p, txt, col, ox, oy) {
+  const b = scr(p);
+  ctx.font = 'bold 13px "Microsoft YaHei"';
+  ctx.textAlign = ((ox || 0) < 0 ? 'right' : 'left');
+  const x = b[0] + (ox || 0), y = b[1] + (oy || 0);
+  ctx.lineWidth = 3.5; ctx.strokeStyle = 'rgba(6,10,16,.92)'; ctx.strokeText(txt, x, y);
+  ctx.fillStyle = col; ctx.fillText(txt, x, y);
+}
+
+function P3(r, ang, z) { return [r * V3.S3 * Math.cos(ang), r * V3.S3 * Math.sin(ang), z * V3.S3]; }
+
+function drawDims() {
+  const fit = V3.fit; if (!fit) return;
+  const zf = V3.width / 2 + 0.03;
+  const O = [0, 0, zf * V3.S3];
+  const angMax = (() => {   // 最大半径所在角度
+    let a = 0, m = -1;
+    for (let i = 0; i < V3.N; i++) if (V3.prof[i] > m) { m = V3.prof[i]; a = i * 2 * Math.PI / V3.N; }
+    return a;
+  })();
+  const eAng = Math.atan2(fit.cy, fit.cx);
+  const EC = [fit.cx * V3.S3, fit.cy * V3.S3, zf * V3.S3];
+
+  seg(O, EC, '#f0883e', [5, 4], 1.6);
+  tri(O, EC, '#f0883e');
+  const o2 = scr(O);
+  ctx.strokeStyle = '#f0883e'; ctx.lineWidth = 1.6; ctx.beginPath();
+  ctx.moveTo(o2[0] - 6, o2[1]); ctx.lineTo(o2[0] + 6, o2[1]);
+  ctx.moveTo(o2[0], o2[1] - 6); ctx.lineTo(o2[0], o2[1] + 6); ctx.stroke();
+  tag(EC, 'e = ' + fit.e.toFixed(3), '#f0883e', 12, -6);
+
+  const top = P3(V3.rmax, angMax, zf), bot = P3(V3.rmin, angMax + Math.PI, zf);
+  seg(O, top, '#58a6ff'); tri(O, top, '#58a6ff');
+  tag(top, 'R' + V3.rmax.toFixed(2), '#58a6ff', 10, -10);
+  tag(top, 'Ø' + (2 * V3.rmax).toFixed(2), '#58a6ff', 10, 6);
+  seg(O, bot, '#58a6ff'); tri(O, bot, '#58a6ff');
+  tag(bot, 'R' + V3.rmin.toFixed(2), '#58a6ff', 10, 18);
+  tag(bot, 'Ø' + (2 * V3.rmin).toFixed(2), '#58a6ff', 10, 34);
+
+  // 等效圆（基圆）
+  ctx.beginPath();
+  for (let i = 0; i <= 180; i++) {
+    const a = i * 2 * Math.PI / 180;
+    const p = scr([fit.cx * V3.S3 + fit.R * V3.S3 * Math.cos(a), fit.cy * V3.S3 + fit.R * V3.S3 * Math.sin(a), zf * V3.S3]);
+    i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]);
+  }
+  ctx.setLineDash([6, 5]); ctx.strokeStyle = 'rgba(126,231,135,.85)'; ctx.lineWidth = 1.3;
+  ctx.stroke(); ctx.setLineDash([]);
+  tag([fit.cx * V3.S3 - fit.R * V3.S3 * 0.906, fit.cy * V3.S3 + fit.R * V3.S3 * 0.423, zf * V3.S3],
+      '基圆 Ø' + (2 * fit.R).toFixed(2), 'rgba(126,231,135,.95)', -8, 5);
+
+  // 宽度
+  const yb = V3.rmax * 1.18;
+  const wA = P3(yb, Math.PI / 2, -V3.width / 2), wB = P3(yb, Math.PI / 2, V3.width / 2);
+  seg(P3(V3.rmax, Math.PI / 2, -V3.width / 2), wA, '#7ee787', [4, 3], 1);
+  seg(P3(V3.rmax, Math.PI / 2, V3.width / 2), wB, '#7ee787', [4, 3], 1);
+  seg(wA, wB, '#7ee787'); tri(wA, wB, '#7ee787'); tri(wB, wA, '#7ee787');
+  tag(wB, '宽 ' + V3.width.toFixed(2), '#7ee787', 12, -4);
+}
+
+function draw() {
+  if (!V3.V) return;
+  ctx.clearRect(0, 0, Wc, Hc);
+  ctx.textAlign = 'left';
+  const g = ctx.createRadialGradient(Wc / 2, Hc * 0.42, 40, Wc / 2, Hc * 0.42, Math.max(Wc, Hc) * 0.75);
+  g.addColorStop(0, '#161d27'); g.addColorStop(1, '#0a0e14');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, Wc, Hc);
+
+  const N = V3.N, V = V3.V, faces = [];
+  const NS = Math.floor(N / V3.STEP);
+  const rad = i => V3.prof[i % N];
+
+  for (let j = 0; j < V3.RINGS - 1; j++) {
+    for (let i = 0; i < NS; i++) {
+      const i0 = (i * V3.STEP) % N, i1 = ((i + 1) * V3.STEP) % N;
+      const pa = view(V[j][i0]), pb = view(V[j][i1]), pc = view(V[j + 1][i1]), pd = view(V[j + 1][i0]);
+      let nrm = normal(pa, pb, pc);
+      if (nrm[1] > 0) nrm = [-nrm[0], -nrm[1], -nrm[2]];
+      faces.push({ pts: [pa, pb, pc, pd], depth: (pa[1] + pb[1] + pc[1] + pd[1]) / 4,
+        col: shade(nrm, ramp((rad(i0) - V3.rmin) / Math.max(1e-6, V3.rmax - V3.rmin))) });
+    }
+  }
+  if (V3.showFace) {
+    for (const side of [0, 1]) {
+      const z = (side ? V3.width / 2 : -V3.width / 2) * V3.S3;
+      const ctr = view([0, 0, z]);
+      for (let i = 0; i < NS; i++) {
+        const i0 = (i * V3.STEP) % N, i1 = ((i + 1) * V3.STEP) % N;
+        const a0 = i0 * 2 * Math.PI / N, a1 = i1 * 2 * Math.PI / N;
+        const p1 = view([rad(i0) * Math.cos(a0) * V3.S3, rad(i0) * Math.sin(a0) * V3.S3, z]);
+        const p2 = view([rad(i1) * Math.cos(a1) * V3.S3, rad(i1) * Math.sin(a1) * V3.S3, z]);
+        let nrm = normal(ctr, p1, p2);
+        if (nrm[1] > 0) nrm = [-nrm[0], -nrm[1], -nrm[2]];
+        faces.push({ pts: [ctr, p1, p2], depth: (ctr[1] + p1[1] + p2[1]) / 3, col: shade(nrm, [148, 156, 166]) });
+      }
+    }
+  }
+  faces.sort((a, b) => a.depth - b.depth);
+  for (const f of faces) {
+    const pts = f.pts.map(p => project(p, Wc, Hc));
+    ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]);
+    ctx.closePath(); ctx.fillStyle = f.col; ctx.fill();
+    ctx.strokeStyle = f.col; ctx.lineWidth = 0.7; ctx.stroke();
+  }
+
+  // 毛坯圈
+  if (V3.blank > V3.rmax + 1e-6) {
+    ctx.setLineDash([5, 5]); ctx.lineWidth = 1.1; ctx.strokeStyle = 'rgba(120,200,255,.5)';
+    for (const z of [-V3.width / 2 * V3.S3, V3.width / 2 * V3.S3]) {
+      ctx.beginPath();
+      for (let i = 0; i <= 180; i++) {
+        const a = i * 2 * Math.PI / 180;
+        const p = scr([V3.blank * V3.S3 * Math.cos(a), V3.blank * V3.S3 * Math.sin(a), z]);
+        i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]);
+      }
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+  }
+  if (V3.dimOn) drawDims();
+}
+
+/* ---------- 7. 界面 ---------- */
+let RES = null, lastText = '', lastName = '';
+
+function fmt(v, n) { return (Math.round(v * Math.pow(10, n)) / Math.pow(10, n)).toFixed(n); }
+
+function renderInfo(res) {
+  const { env, fit, width, dat } = res;
+  const rows = [
+    ['最大回转直径', 'Ø' + fmt(2 * env.rmax, 2)],
+    ['最小回转直径', 'Ø' + fmt(2 * env.rmin, 2)],
+    ['半径范围', 'R' + fmt(env.rmin, 3) + ' ~ R' + fmt(env.rmax, 3)],
+    ['升程（半径）', fmt(env.rmax - env.rmin, 3) + ' mm'],
+    ['偏心圆直径（基圆）', 'Ø' + fmt(env.rmax + env.rmin, 3)],
+    ['偏心量 e', fmt((env.rmax - env.rmin) / 2, 3) + ' mm' + (fit ? ' @ C' + fmt((fit.ang + 360) % 360, 1) + '°' : '')],
+    ['等效圆直径（拟合）', (fit ? 'Ø' + fmt(2 * fit.R, 3) : '—')],
+    ['圆度残差', (fit ? fmt(fit.resid, 4) + ' mm' : '—')],
+    ['工件宽度', (width > 1e-6 ? fmt(width, 2) + ' mm' : '无 Z（单截面）')],
+    ['毛坯/初磨直径', 'Ø' + fmt(2 * env.Rout, 2)],
+    ['最大径向切深', fmt(env.Rout - env.rmin, 3) + ' mm'],
+    ['磨削点位', dat.nPts.toLocaleString()],
+    ['运动行数', dat.nMotion.toLocaleString()],
+    ['砂轮', 'Ø' + fmt(res.opt.dw, 2) + '（R' + fmt(res.opt.dw / 2, 2) + '）']
+  ];
+  document.getElementById('info').innerHTML =
+    rows.map(r => `<div class="kv"><span>${r[0]}</span><span class="${r[0].indexOf('最大回转') >= 0 || r[0].indexOf('最小回转') >= 0 ? 'hl' : ''}">${r[1]}</span></div>`).join('');
+}
+
+function renderStage(res) {
+  const inf = res.inf;
+  const byF = new Map();
+  for (const it of inf) {
+    const k = Math.round(it.F);
+    if (!byF.has(k)) byF.set(k, []);
+    byF.get(k).push(it);
+  }
+  let h = '<table><tr><th>阶段(进给)</th><th>圈数</th><th>进刀圈</th><th>最大(直径)</th><th>最大(径向)</th></tr>';
+  for (const k of [...byF.keys()].sort((a, b) => b - a)) {
+    const g = byF.get(k);
+    const mx = Math.max(...g.map(x => x.inf));
+    const nz = g.filter(x => x.inf > 1e-6).length;
+    const kk = res.opt.mode === 'dia' ? 1 : 2;         // 半径->直径倍数
+    h += `<tr><td>F${k}</td><td>${g.length}</td><td>${nz}</td><td>${fmt(mx * kk, 3)}</td><td>${fmt(mx, 3)}</td></tr>`;
+  }
+  h += '</table>';
+
+  // 按 X 直径每 1mm 分段
+  const bands = new Map();
+  for (const it of inf) {
+    const b = Math.floor(it.xmin);
+    if (!bands.has(b)) bands.set(b, []);
+    bands.get(b).push(it);
+  }
+  h += '<table style="margin-top:8px"><tr><th>X 段</th><th>圈数</th><th>进刀圈</th><th>最大(直径)</th></tr>';
+  for (const b of [...bands.keys()].sort((a, b) => a - b)) {
+    const g = bands.get(b);
+    const mx = Math.max(...g.map(x => x.inf));
+    const kk = res.opt.mode === 'dia' ? 1 : 2;
+    h += `<tr><td>${b}~${b + 1}</td><td>${g.length}</td><td>${g.filter(x => x.inf > 1e-6).length}</td><td>${fmt(mx * kk, 3)}</td></tr>`;
+  }
+  h += '</table>';
+  h += `<div class="tip">共比较 ${inf.length} 圈；进刀量按 X 差值统计${res.opt.mode === 'dia' ? '（X 为直径，径向 = 直径 ÷ 2）' : '（X 为半径）'}</div>`;
+  document.getElementById('stage').innerHTML = h;
+}
+
+function apply(text, name) {
+  lastText = text; lastName = name;
+  document.getElementById('err').textContent = '';
+  try {
+    const opt = { dw: parseFloat(document.getElementById('dw').value) || 181, mode: document.getElementById('mode').value };
+    const t0 = performance.now();
+    const res = solve(text, opt);
+    if (res.err) { document.getElementById('err').textContent = res.err; return; }
+    RES = res;
+    document.getElementById('fname').textContent = name + '　' + res.dat.lines.toLocaleString() + ' 行　解析 ' + (performance.now() - t0).toFixed(0) + ' ms';
+    renderInfo(res); renderStage(res);
+    document.getElementById('c2').style.display = '';
+    document.getElementById('c3').style.display = '';
+    document.getElementById('btns').style.display = '';
+    document.getElementById('legend').style.display = '';
+    document.getElementById('lg0').textContent = 'R' + fmt(res.env.rmin, 1);
+    document.getElementById('lg1').textContent = 'R' + fmt(res.env.rmax, 1);
+    document.getElementById('ttl').textContent = name + ' · 最终工件尺寸（Ø = 2R）';
+    buildGeom(res);
+    resize(); draw();
+  } catch (e) {
+    document.getElementById('err').textContent = '解析失败：' + e.message;
+  }
+}
+
+function readFile(f) {
+  const fr = new FileReader();
+  fr.onload = () => apply(String(fr.result), f.name);
+  fr.readAsText(f, 'utf-8');
+}
+
+const drop = document.getElementById('drop'), fileEl = document.getElementById('file');
+drop.onclick = () => fileEl.click();
+fileEl.onchange = () => { if (fileEl.files[0]) readFile(fileEl.files[0]); };
+['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('hi'); }));
+['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('hi'); }));
+drop.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (f) readFile(f); });
+
+document.getElementById('dw').addEventListener('change', () => { if (lastText) apply(lastText, lastName); });
+document.getElementById('mode').addEventListener('change', () => { if (lastText) apply(lastText, lastName); });
+
+let drag = false, lx = 0, ly = 0;
+cv.addEventListener('mousedown', e => { drag = true; lx = e.clientX; ly = e.clientY; cv.classList.add('drag'); });
+window.addEventListener('mouseup', () => { drag = false; cv.classList.remove('drag'); });
+window.addEventListener('mousemove', e => {
+  if (!drag) return;
+  V3.yaw -= (e.clientX - lx) * 0.008;
+  V3.pitch = Math.max(-1.45, Math.min(1.45, V3.pitch + (e.clientY - ly) * 0.008));
+  lx = e.clientX; ly = e.clientY;
+  if (!V3.spin) draw();
+});
+cv.addEventListener('wheel', e => {
+  e.preventDefault();
+  V3.zoom = Math.max(0.3, Math.min(8, V3.zoom * (e.deltaY > 0 ? 0.92 : 1.08)));
+  draw();
+}, { passive: false });
+cv.addEventListener('dblclick', () => { V3.yaw = -0.65; V3.pitch = 0.72; V3.zoom = 1.9; draw(); });
+
+document.getElementById('bSpin').onclick = e => {
+  V3.spin = !V3.spin; e.target.classList.toggle('on', V3.spin);
+  e.target.textContent = '自动旋转：' + (V3.spin ? '开' : '关');
+};
+document.getElementById('bTop').onclick = () => { V3.pitch = 1.45; V3.yaw = 0; draw(); };
+document.getElementById('bSide').onclick = () => { V3.pitch = 0.02; V3.yaw = -1.57; draw(); };
+document.getElementById('bReset').onclick = () => { V3.yaw = -0.65; V3.pitch = 0.72; V3.zoom = 1.9; draw(); };
+document.getElementById('bDim').onclick = e => {
+  V3.dimOn = !V3.dimOn; e.target.classList.toggle('on', V3.dimOn);
+  e.target.textContent = '尺寸标注：' + (V3.dimOn ? '开' : '关'); draw();
+};
+document.getElementById('bFace').onclick = e => {
+  V3.showFace = !V3.showFace; e.target.classList.toggle('on', V3.showFace);
+  e.target.textContent = '端面：' + (V3.showFace ? '开' : '关'); draw();
+};
+
+function dl(name, text) {
+  const b = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(b); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+document.getElementById('bCsv').onclick = () => {
+  if (!RES) return;
+  let s = '角度(deg),半径(mm),直径(mm)\n';
+  for (let i = 0; i < RES.env.r.length; i++) s += (i * 0.5) + ',' + RES.env.r[i].toFixed(4) + ',' + (2 * RES.env.r[i]).toFixed(4) + '\n';
+  dl('轮廓_0.5度.csv', s);
+};
+document.getElementById('bJson').onclick = () => {
+  if (!RES) return;
+  const o = {
+    砂轮直径: RES.opt.dw, X坐标: RES.opt.mode === 'dia' ? '直径' : '半径',
+    最大回转直径: +(2 * RES.env.rmax).toFixed(3), 最小回转直径: +(2 * RES.env.rmin).toFixed(3),
+    等效圆直径: +(2 * RES.fit.R).toFixed(3), 偏心: +RES.fit.e.toFixed(3),
+    圆度残差: +RES.fit.resid.toFixed(4), 宽度: +RES.width.toFixed(3),
+    毛坯直径: +(2 * RES.env.Rout).toFixed(3),
+    逐圈最大进刀: Math.max(...RES.inf.map(x => x.inf))
+  };
+  dl('工件参数.json', JSON.stringify(o, null, 2));
+};
+
+window.addEventListener('resize', () => { resize(); draw(); });
+resize();
+
+// 测试钩子
+window.NCX = { parseNC, envelope, fitCircle, infeed, solve, buildGeom, V3, apply };
+
+/* 主循环 */
+(function loop() {
+  if (V3.spin && V3.V) { V3.yaw += 0.0055; draw(); }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
